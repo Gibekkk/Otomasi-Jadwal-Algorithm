@@ -21,7 +21,17 @@ Aturan penting:
   penjadwalan (assignment["lecturer"]) selalu jadi dosen UTAMA.
 - Course yang butuh lebih dari satu dosen (`course.lecturerCount > 1`)
   ditambahi co-lecturer dari sisa kandidat yang cocok. Co-lecturer TIDAK
-  dicek bentrok jadwalnya -- hanya dosen utama yang wajib bebas bentrok.
+  dicek bentrok jadwal maupun jam ketersediaannya: dosen boleh jadi
+  pendamping di sesi yang beririsan dengan sesi lain yang ia ajar (sebagai
+  utama atau pendamping). Satu-satunya yang dilarang adalah menjadi dosen
+  UTAMA di dua sesi yang beririsan -- itu dijaga SchedulingState di module
+  3/4/7, dan backend memakai aturan yang sama (TimelineConflictService
+  hanya mengecek dosen utama).
+- Sesi lab disimpan dengan sks_count = 1 (assignment["sks_count"]), walau
+  yang dibooking 1 + LAB_EXTRA_PERIODS periode -- backend menambahkan
+  sisanya sendiri (lihat scheduling_common.LAB_EXTRA_PERIODS).
+- Sesi hasil fallback bentrok ruangan (room_fallback.py) disimpan seperti
+  biasa, dengan alasan bentroknya di lectures.fallback_reason.
 - Course yang GAGAL dijadwalkan (`unscheduled`) tidak punya hari/jam/
   ruangan, jadi tidak bisa dibuatkan baris `course_schedules` sama sekali
   (ketiga kolom itu NOT NULL). Course seperti ini dilewati dan hanya
@@ -108,9 +118,10 @@ def _pick_co_lecturers(assignment, main_lecturer_id):
     `course.lecturerCount - 1`, diambil dari kandidat dosen yang cocok
     selain dosen utama, urut dari priority_rate tertinggi.
 
-    Co-lecturer sengaja TIDAK dicek bentrok jadwalnya: hanya dosen utama
-    yang jadwalnya wajib bebas bentrok, jadi co-lecturer tidak ikut
-    di-book ke SchedulingState.
+    Co-lecturer sengaja TIDAK dicek bentrok jadwal maupun ketersediaannya
+    dan tidak ikut di-book ke SchedulingState: dosen yang di blok ini
+    sedang jadi dosen utama di sesi lain tetap boleh dipilih sebagai
+    pendamping. Hanya utama-vs-utama yang tidak boleh beririsan.
     """
     course = assignment["course"]
     needed = (course.lecturerCount or 1) - 1
@@ -164,9 +175,9 @@ def save_generated_schedules(db, timeline_generation_id: str, plan_result: dict)
             "day": assignment["day"],
             "isLab": bool(assignment["isLab"]),
             "name": session_name,
-            # Panjang blok sesi ini dalam satuan periode -- dipakai backend
-            # Java untuk menghitung jam selesai dari jam mulai.
-            "sksCount": assignment.get("duration") or course.sksCount,
+            # Dipakai backend Java untuk menghitung jam selesai dari jam
+            # mulai (lab: backend menambah LAB_EXTRA_PERIODS sendiri).
+            "sksCount": assignment.get("sks_count") or assignment.get("duration") or course.sksCount,
             "courseId": course.id,
             "roomId": room.id,
             "scheduleId": schedule.id,
@@ -219,6 +230,7 @@ def save_generated_schedules(db, timeline_generation_id: str, plan_result: dict)
         "course_schedules_inserted": len(course_schedule_rows),
         "lectures_inserted": len(lecture_rows),
         "lecture_lecturers_inserted": len(lecture_lecturer_rows),
+        "room_overlap_fallback_count": sum(1 for a in assignments if a.get("fallback_reason")),
         "unscheduled_count": len(unscheduled),
     }
     logger.info(

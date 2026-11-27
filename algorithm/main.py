@@ -25,7 +25,7 @@ Dua perubahan penting dibanding versi sebelumnya:
 import logging
 
 from .database import SessionLocal
-from .filter import filter_data
+from .filter import filter_data, get_lecturer_course_history
 from .grouping import group_scheduling_data
 from .persistence import save_generated_schedules
 from .schedule_controller import plan_schedules
@@ -84,7 +84,14 @@ def generate_timeline(timeline_generation_id, isOdd):
                 "Tabel `schedules` kosong -- tidak ada periode waktu yang bisa dipakai menjadwalkan."
             )
 
-        grouped_courses = group_scheduling_data(courses, lecturers, rooms, labs, specializations)
+        lecturer_history = get_lecturer_course_history(
+            db, exclude_timeline_generation_id=timeline_generation_id
+        )
+        logger.info("Riwayat mengajar dimuat untuk %d dosen.", len(lecturer_history))
+
+        grouped_courses = group_scheduling_data(
+            courses, lecturers, rooms, labs, lecturer_history=lecturer_history
+        )
         logger.info("Grouping menghasilkan %d unit penjadwalan.", len(grouped_courses))
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("\n%s", format_grouped_courses(grouped_courses))

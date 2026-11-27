@@ -213,7 +213,10 @@ def run():
     }
     check("teori & lab dari course yang sama diajar dosen yang SAMA", len(net_mains) == 1)
 
-    # Tidak ada bentrok ruangan/dosen di seluruh blok
+    # Tidak ada bentrok ruangan/dosen di seluruh blok. Jumlah periode yang
+    # terpakai dihitung PERSIS seperti backend Java
+    # (ScheduleService.occupiedSlotCount): lab = sks_count + 2.
+    from algorithm.scheduling_common import LAB_EXTRA_PERIODS
     order = {"p1": 0, "p2": 1, "p3": 2, "p4": 3, "p5": 4, "p6": 5}
     rev = {v: k for k, v in order.items()}
     room_occupied = set()
@@ -224,7 +227,12 @@ def run():
         lecture = next(x for x in lec_rows if x.courseScheduleId == r.id)
         mains = [x.lecturerId for x in by_lecture.get(lecture.id, []) if x.isMainLecturer]
         main_id = mains[0] if mains else None
-        for k in range(r.sksCount):
+        occupied = r.sksCount + (LAB_EXTRA_PERIODS if r.isLab else 0)
+        for k in range(occupied):
+            if start + k not in rev:
+                print(f"  !! MELEWATI SLOT TERAKHIR: {r.name} {r.day}")
+                conflict = True
+                continue
             slot = (r.day, rev[start + k])
             if (r.roomId, slot) in room_occupied:
                 print(f"  !! BENTROK RUANGAN {r.roomId} di {slot}")

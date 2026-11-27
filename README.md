@@ -50,6 +50,10 @@ Service ini membaca dan menulis langsung ke **database MariaDB yang sama** denga
 ```
 Otomasi-Jadwal-Algorithm/
 ├── app.py                        # Entry point Flask, endpoint POST /startGenerate
+├── test_end_to_end.py            # Test pipeline penuh (SQLite in-memory)
+├── test_availability.py          # Test jam ketersediaan dosen part-time
+├── test_scoring.py               # Test skor grouping & prioritas riwayat
+├── test_fallback.py              # Test fallback bentrok ruangan, dosen pendamping, blok lab
 ├── requirements.txt
 ├── Dockerfile
 ├── docker-compose.yml
@@ -58,14 +62,17 @@ Otomasi-Jadwal-Algorithm/
 └── algorithm/
     ├── database.py                # Engine & session SQLAlchemy (koneksi terpisah dari app.py)
     ├── main.py                    # generate_timeline() — orkestrator utama algoritma
-    ├── filter.py                  # Module 1 — ambil & filter data akademik aktif dari DB
-    ├── grouping.py                # Module 2 — kelompokkan course dengan kandidat dosen & ruangan/lab
+    ├── filter.py                  # Module 1 — ambil & filter data akademik aktif + riwayat mengajar dari DB
+    ├── grouping.py                # Module 2 — kandidat dosen & ruangan/lab beserta skornya (bounded)
     ├── splitter.py                # Helper — pecah kapasitas course ke beberapa ruangan/lab
     ├── schedule_controller.py     # Module 5 — orkestrasi prioritas & pairing lab/non-lab
     ├── lecturer_scheduler.py      # Module 3 — penjadwalan course prioritas (dosen dulu, baru ruangan)
     ├── room_scheduler.py          # Module 4 — penjadwalan course non-prioritas (ruangan dulu, baru dosen)
-    ├── scheduling_common.py       # State bersama module 3 & 4 (cegah double-booking)
-    ├── lecturer_schedule.py       # Berkas lama, sudah digantikan lecturer_scheduler.py (lihat catatan)
+    ├── room_fallback.py           # Module 7 — fallback bentrok ruangan untuk sisa course yang gagal
+    ├── scheduling_common.py       # State bersama module 3, 4 & 7 (cegah double-booking), panjang blok
+    ├── scheduling_pairing.py      # Loop pemrosesan + pairing teori/lab yang dipakai module 3, 4 & 7
+    ├── persistence.py             # Module 6 — simpan hasil ke course_schedules / lectures / lecture_lecturers
+    ├── lecturer_schedule.py       # Berkas lama, tidak di-import lagi (digantikan lecturer_scheduler.py)
     └── models/                    # Model SQLAlchemy: category, course, lecturer, room, schedule, specialization
 ```
 
@@ -75,16 +82,70 @@ Otomasi-Jadwal-Algorithm/
 
 Proses generate jadwal (`algorithm.main.generate_timeline`) berjalan dalam beberapa tahap berurutan:
 
-1. **Module 1 — Filter (`filter.py`)**: mengambil data mata kuliah, dosen, ruangan, lab, dan spesialisasi yang aktif dari database, sesuai semester ganjil/genap (`isOdd`) yang diminta.
-2. **Module 2 — Grouping (`grouping.py`)**: untuk tiap mata kuliah, menghitung skor kecocokan (*priority rate*) terhadap kandidat dosen (berdasarkan spesialisasi) dan kandidat ruangan/lab (berdasarkan kapasitas & spesialisasi), lalu memecah course berkapasitas besar ke beberapa ruangan/lab lewat `splitter.py` bila perlu.
+1. **Module 1 — Filter (`filter.py`)**: mengambil data mata kuliah, dosen, ruangan, lab, dan spesialisasi yang aktif dari database, sesuai semester ganjil/genap (`isOdd`) yang diminta. `get_lecturer_course_history()` juga membaca **riwayat mengajar** (`lecture_lecturers` → `lectures` → `course_schedules`) dari timeline_generation **lain** — generation yang sedang di-generate tidak dihitung.
+2. **Module 2 — Grouping (`grouping.py`)**: untuk tiap mata kuliah, menghitung skor kecocokan (*priority rate*) terhadap kandidat dosen dan kandidat ruangan/lab (lihat [Skema Skor](#skema-skor)), mengurutkan kandidat dosen dari skor tertinggi, lalu memecah course berkapasitas besar ke beberapa ruangan/lab lewat `splitter.py` bila perlu.
 3. **Module 5 — Orkestrasi (`schedule_controller.py`)**:
-   - Memisahkan course yang tidak punya ruangan/lab sama sekali (di-skip), course *prioritas* (kandidat dosen utamanya sudah punya hari komitmen tetap), dan sisanya (*non-prioritas*).
+   - Memisahkan course yang tidak punya ruangan/lab sama sekali (di-skip), course *prioritas* (kandidat dosen **berskor tertinggi**-nya part-time, yaitu punya hari komitmen tetap), dan sisanya (*non-prioritas*).
    - Mengurutkan tiap kelompok dari jumlah kandidat dosen paling sedikit ("most-constrained-first").
-   - Memasangkan entri ruangan biasa & lab dari course+index yang sama (harus diampu dosen yang sama).
+   - Memasangkan entri ruangan biasa & lab dari course+index yang sama (harus diampu dosen utama yang sama).
 4. **Module 3 — Lecturer Scheduler (`lecturer_scheduler.py`)**: menghabiskan course prioritas dengan strategi *dosen dulu, baru cari slot & ruangan*.
-5. **Module 4 — Room Scheduler (`room_scheduler.py`)**: memproses course non-prioritas dengan strategi *ruangan/lab dulu, baru cari dosen yang kosong di slot tersebut*.
-6. Module 3 & 4 berbagi objek `SchedulingState` (`scheduling_common.py`) yang sama, sehingga dosen atau ruangan yang sama tidak pernah dibooking dobel pada slot (hari + jam) yang sama, apa pun jalur pemrosesannya. Satu sesi menempati **blok periode berurutan** sepanjang `sksCount` — seluruh periode dalam blok itu yang dibooking, bukan hanya periode pertamanya.
-7. **Module 6 — Persistence (`persistence.py`)**: menyimpan hasil penjadwalan ke `course_schedules`, `lectures`, dan `lecture_lecturers`. Hasil generate sebelumnya untuk `timeline_generation_id` yang sama dihapus lebih dulu (urut FK: `lecture_lecturers` → `lectures` → `course_schedules`), supaya generate ulang tidak menumpuk jadwal ganda.
+5. **Module 4 — Room Scheduler (`room_scheduler.py`)**: memproses course non-prioritas dengan strategi *ruangan/lab dulu, baru cari dosen yang kosong di slot tersebut*. Di sini skor dosen hanya menentukan urutan di antara dosen yang sama-sama kosong pada slot paling awal yang tersedia.
+6. **Module 7 — Fallback Bentrok Ruangan (`room_fallback.py`)**: sisa unit yang tetap gagal dijadwalkan ulang dengan ruangan yang **boleh bentrok** — lihat [Fallback Bentrok Ruangan](#fallback-bentrok-ruangan).
+7. Module 3, 4 & 7 berbagi objek `SchedulingState` (`scheduling_common.py`) yang sama, sehingga **dosen utama** tidak pernah dibooking dobel pada slot (hari + jam) yang sama, dan ruangan hanya bisa dobel lewat module 7. Satu sesi menempati **blok periode berurutan** (lihat [Panjang Blok Sesi](#panjang-blok-sesi)) — seluruh periode dalam blok itu yang dibooking, bukan hanya periode pertamanya.
+8. **Module 6 — Persistence (`persistence.py`)**: menyimpan hasil penjadwalan ke `course_schedules`, `lectures`, dan `lecture_lecturers`. Hasil generate sebelumnya untuk `timeline_generation_id` yang sama dihapus lebih dulu (urut FK: `lecture_lecturers` → `lectures` → `course_schedules`), supaya generate ulang tidak menumpuk jadwal ganda. Course dengan `lecturer_count > 1` ditambahi dosen pendamping (lihat [Dosen Pendamping](#dosen-pendamping)).
+
+### Skema Skor
+
+Semua skor dibangun dari **level kecil `1..SCORE_LEVELS`** (default `10`). Kriteria yang harus selalu menang ditumpuk sebagai **tier** di atas rentang itu (`tier × SCORE_LEVELS + level`), bukan dengan pengali besar — jadi batas atas tiap skor pasti dan dihitung dari konstanta di `grouping.py`. Untuk resolusi lebih halus cukup naikkan `SCORE_LEVELS` (mis. `20`); semua batas ikut menyesuaikan.
+
+**Skor dosen** (urut prioritas tertinggi → terendah):
+
+| Tier | Dosen | Rentang skor (`SCORE_LEVELS = 10`) |
+|---|---|---|
+| 3 | Part-time + dosen riwayat | 31–40 |
+| 2 | Part-time | 21–30 |
+| 1 | Full-time + dosen riwayat | 11–20 |
+| 0 | Full-time | 1–10 |
+| — | Interdisipliner beda kategori (urutan tier di atas tetap berlaku, digeser ke bawah semua) | −40 … −1 |
+| — | Tidak ada irisan spesialisasi (bukan kandidat) | 0 |
+
+- **Part-time** = dosen yang punya baris `lecturer_schedules` (komitmen hari/jam tetap); **full-time** = tidak punya sama sekali. Part-time selalu didahulukan karena jadwalnya jauh lebih padat & tidak fleksibel.
+- **Level kecocokan** di dalam tier = `ceil(irisan spesialisasi / spesialisasi course × SCORE_LEVELS)` — dibulatkan ke atas supaya irisan sekecil apa pun tetap ≥ 1.
+- **Dosen riwayat** = pernah mengajar course ini di timeline_generation lain (sebagai dosen utama maupun pendamping, semester ganjil/genap mana pun). Dosen yang belum pernah tetap boleh masuk tier riwayat kalau **(a)** irisan spesialisasinya ≥ `HISTORY_OVERRIDE_MIN_FIT_SCORE` (default `2`) **dan (b)** sangat dibutuhkan di course ini: untuk part-time, sisa slot ketersediaannya setelah dikurangi kebutuhan course ada di `0..HISTORY_OVERRIDE_MAX_SLACK` (default `0`); full-time otomatis lolos syarat (b).
+- Fitur riwayat bisa dimatikan lewat `PRIORITIZE_LECTURER_HISTORY = False`.
+
+**Skor ruangan**: `SCORE_LEVELS − floor(kursi terbuang / kapasitas ruangan × SCORE_LEVELS)` → `1..10`, tie-break kapasitas terkecil — urutannya identik dengan rumus lama `course.capacity − room.capacity`.
+
+**Skor lab**: `max(1, SCORE_LEVELS − jumlah spesialisasi lab yang tidak dibutuhkan course)` → `1..10` (0 kalau tidak beririsan) — urutannya identik dengan rumus lama selama selisihnya < `SCORE_LEVELS − 1`.
+
+### Panjang Blok Sesi
+
+| Sesi | Periode yang dibooking | `course_schedules.sks_count` yang disimpan |
+|---|---|---|
+| Course non-lab | `sksCount` | `sksCount` |
+| Porsi teori course lab (`sksCount > 1`) | `sksCount − 1` | `sksCount − 1` |
+| Porsi lab | `1 + LAB_EXTRA_PERIODS` (= 3) | `1` |
+
+Backend Java menghitung sesi lab berlangsung `sks_count + 2` slot (`ScheduleService.LAB_EXTRA_SLOTS`) — untuk jam selesai, tampilan, export, dan cek bentrok. Generator membooking jumlah periode yang sama supaya sesi lain tidak ditaruh di 2 slot tambahan lab. **`LAB_EXTRA_PERIODS` di `scheduling_common.py` harus selalu sama dengan `LAB_EXTRA_SLOTS` di backend.**
+
+### Fallback Bentrok Ruangan
+
+Unit yang tetap gagal setelah module 3 & 4 diproses `room_fallback.py` dengan aturan yang sengaja meminimalkan gangguan ke data:
+
+1. Jalan **paling akhir**, hanya untuk unit yang masih gagal. Sesi yang sudah terjadwal normal tidak dipindah atau diubah.
+2. **Dosen utama tetap wajib bebas bentrok** dan sesuai jam ketersediaannya — yang boleh bentrok hanya ruangannya. Pasangan teori/lab tetap dipaksa dosen utama yang sama.
+3. Ruangan hanya dipilih dari kandidat yang cocok (kapasitas & spesialisasi lab).
+4. Dipilih kombinasi dengan **bentrok paling sedikit** (jumlah sesi yang sudah menempati ruangan itu, per periode di seluruh blok — sesi fallback lain ikut dihitung, jadi fallback tersebar dan tidak menumpuk di satu ruangan). Seri → dosen berskor tertinggi, lalu hari/jam paling awal, lalu ruangan paling cocok.
+5. Tiap sesi fallback ditandai di `lectures.fallback_reason` (ruangan, hari, jam, jumlah periode beririsan). Tidak ada perubahan skema; backend juga menandainya lewat `GET /timeline/conflicts` / `hasConflict`.
+6. Unit yang bahkan tidak punya dosen utama yang bisa mengajar tetap **unscheduled** — fallback ini khusus masalah ruangan.
+
+Bisa dimatikan lewat `ALLOW_ROOM_OVERLAP_FALLBACK = False`. Jumlahnya dilaporkan di ringkasan generate sebagai `room_overlap_fallback_count`.
+
+> **Catatan untuk admin:** `assertNoConflicts` di backend menolak (409) edit yang membiarkan sebuah sesi tetap bentrok dengan sesi lain. Selama dua sesi masih berbagi ruangan di jam yang sama, edit di tempat pada salah satunya akan ditolak — pindahkan dulu sesi yang bertanda fallback.
+
+### Dosen Pendamping
+
+Dosen pendamping (`lecturer_count − 1` orang) diambil dari kandidat berskor tertinggi selain dosen utama, **tanpa** cek bentrok jadwal maupun jam ketersediaan: seorang dosen boleh jadi pendamping di sesi yang beririsan dengan sesi lain yang ia ajar (sebagai utama atau pendamping). Satu-satunya yang dilarang adalah menjadi **dosen utama di dua sesi yang beririsan**. Backend memakai aturan yang sama (`TimelineConflictService` hanya mengecek dosen utama).
 
 ---
 
@@ -135,10 +196,12 @@ curl -X POST http://127.0.0.1:8082/startGenerate \
 ## Keterbatasan & Catatan Implementasi Saat Ini
 
 1. **Kontrak `stopGenerate` ke backend Java masih asumsi.** Path & payload endpoint ini (`GENERATE_STOP_PATH`, dapat dikonfigurasi lewat env var) belum dikonfirmasi ada di `TimelineController` backend Java — lihat bagian [Integrasi](#integrasi-dengan-backend-java).
-2. **Pemilihan co-lecturer tidak dicek bentrok.** Untuk course dengan `lecturer_count > 1`, dosen pendamping diambil dari sisa kandidat yang cocok tanpa memeriksa apakah jadwalnya bentrok — hanya dosen **utama** yang dijamin bebas bentrok. Ini disengaja (sesuai aturan "hanya jadwal dosen utama yang tidak boleh bentrok"), tapi perlu diingat saat membaca hasilnya.
-3. **`unscheduled` belum ditangani ulang.** Course yang gagal dijadwalkan dilaporkan lewat log & `unscheduled_count`, tapi belum dicoba ulang lewat re-splitting ruangan/lab atau re-grouping dosen (TODO pada `schedule_controller.py`).
+2. **Co-lecturer sengaja tidak dicek bentrok** — lihat [Dosen Pendamping](#dosen-pendamping). Hanya dosen **utama** yang dijamin bebas bentrok.
+3. **`unscheduled` hanya ditangani untuk masalah ruangan.** Unit yang gagal karena ruangan dijadwalkan lewat [fallback bentrok ruangan](#fallback-bentrok-ruangan); unit yang gagal karena tidak ada dosen utama yang bisa mengajar masih hanya dilaporkan lewat log & `unscheduled_count`, belum dicoba ulang lewat re-splitting ruangan/lab atau re-grouping dosen (TODO pada `schedule_controller.py`).
 4. **Variabel environment yang dideklarasikan namun belum dipakai kode:** `JAVA_ADMIN_USERNAME`, `JAVA_ADMIN_PASSWORD`, dan `GENERATE_SLEEP_SECONDS` ada di `.env.example` tetapi tidak direferensikan di kode (tidak ada proses login ke backend Java, dan simulasi `sleep()` sudah dihapus).
-5. **Pembagian porsi lab vs teori memakai asumsi tetap:** course lab dengan `sksCount > 1` dipecah jadi 1 periode blok lab + `sksCount - 1` periode teori (lihat `scheduling_common.session_duration`). Sesuaikan fungsi itu kalau aturan di kampus Anda berbeda.
+5. **Pembagian porsi lab vs teori memakai asumsi tetap:** lihat [Panjang Blok Sesi](#panjang-blok-sesi). Sesuaikan `scheduling_common.session_duration` (dan `LAB_EXTRA_SLOTS` di backend) kalau aturan di kampus Anda berbeda.
+6. **Module 4 (ruangan dulu) mengutamakan slot paling awal.** Untuk course non-prioritas, skor dosen hanya menentukan urutan di antara dosen yang sama-sama kosong di slot pertama yang tersedia — dosen riwayat yang sibuk di slot itu bisa kalah dari dosen lain yang kosong. Disengaja: dosen lain itu tetap bisa jadi dosen pendamping.
+7. **Sesi fallback ikut dihitung sebagai riwayat mengajar** di generate berikutnya, karena penugasan dosen utamanya tetap valid (hanya ruangannya yang bentrok).
 
 ### Sudah diperbaiki pada versi ini
 
@@ -150,7 +213,14 @@ curl -X POST http://127.0.0.1:8082/startGenerate \
 - **Booking kini per-blok, bukan per-periode.** Sebelumnya course 3 SKS hanya membooking 1 periode, sehingga course lain bisa dijadwalkan menimpa jam-jam yang sebenarnya masih terpakai.
 - **Ketersediaan dosen dibaca sampai level jam** lewat tabel `lecturer_schedules_time` yang sebelumnya tidak pernah dibaca kode (ketersediaan hanya dianggap per-hari).
 - **Query N+1 dihilangkan** — `courseSpecializations`, `lecturerSpecializations`, dan `lecturerSchedules` kini di-eager-load; pencocokan spesialisasi memakai `set` id yang dihitung sekali, bukan membangun ulang list di setiap pasangan course × dosen.
-- **`algorithm/lecturer_schedule.py` (berkas mati) dihapus**, dan loop pemrosesan yang terduplikasi di module 3 & 4 disatukan ke `scheduling_pairing.py`.
+- **Loop pemrosesan yang terduplikasi di module 3 & 4 disatukan** ke `scheduling_pairing.py`. (`algorithm/lecturer_schedule.py` masih ada di repo sebagai berkas lama, tapi tidak di-import lagi.)
+- **Prioritas riwayat mengajar dikembalikan** (sebelumnya ada di versi lama algoritma, commit `9bc7fa4`, lalu terhapus saat algoritma ditulis ulang), sekarang sebagai tier di skor dosen — lihat [Skema Skor](#skema-skor).
+- **Skor kini terbatas (bounded).** Sebelumnya skor dosen 0–101, skor ruangan bisa sampai minus kapasitas ruangan terbesar, dan skor lab bertambah mengikuti jumlah spesialisasi; sekarang semuanya level kecil dengan batas atas pasti.
+- **Dosen part-time diprioritaskan di atas full-time**, dan kandidat dosen diurutkan dari skor tertinggi sebelum penentuan course prioritas — sebelumnya `_split_priority` memakai kandidat pertama menurut urutan baris DB.
+- **Urutan dosen interdisipliner tidak lagi terbalik.** Sebelumnya skornya dikali −1, sehingga di antara sesama dosen interdisipliner yang paling cocok justru dicoba paling akhir.
+- **Blok lab dibooking 3 periode**, sama dengan perhitungan backend. Sebelumnya generator hanya membooking 1 periode, sehingga sesi lain bisa ditaruh di 2 slot sisanya dan backend menandainya bentrok (ruangan maupun dosen).
+- **Fallback bentrok ruangan** (module 7) untuk unit yang gagal karena ruangan penuh.
+- **`unscheduled_count` tidak lagi dobel** untuk entri pasangan teori/lab yang gagal.
 
 ---
 
@@ -224,7 +294,18 @@ docker compose up -d --build
 
 Service juga tergabung ke Docker network eksternal `jadwal-network`, network yang sama dengan container backend Java, supaya dapat dipanggil lewat nama container (`startgenerate-service`).
 
-> Sebelum menjalankan lewat Docker, tambahkan `gunicorn` ke `requirements.txt` — lihat [Keterbatasan](#keterbatasan--catatan-implementasi-saat-ini) poin 5.
+### Menjalankan Test
+
+Test memakai SQLite in-memory yang meniru skema MariaDB, jadi tidak butuh database maupun backend Java:
+
+```bash
+python test_end_to_end.py
+python test_availability.py
+python test_scoring.py
+python test_fallback.py
+```
+
+Masing-masing mencetak `SEMUA TEST LOLOS.` dan exit code `0` kalau berhasil.
 
 ### Verifikasi Service Berjalan
 
@@ -248,6 +329,7 @@ Karena service ini *local-only*, agent Jenkins yang menjalankan tahap deploy dia
 
 ## Roadmap
 
-- [ ] Menangani `unscheduled` (course yang gagal dijadwalkan) lewat re-splitting ruangan/lab atau re-grouping dosen.
+- [x] Fallback untuk course yang gagal karena ruangan penuh (module 7).
+- [ ] Menangani `unscheduled` yang gagal karena tidak ada dosen utama, lewat re-splitting ruangan/lab atau re-grouping dosen.
 - [ ] Mengonfirmasi/menyelaraskan kontrak endpoint `stopGenerate` dengan backend Java.
 - [ ] Mempertimbangkan pengecekan bentrok untuk co-lecturer, kalau aturannya berubah.

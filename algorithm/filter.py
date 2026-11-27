@@ -8,6 +8,7 @@ from .models.course import *
 from .models.room import *
 from .models.lecturer import *
 from .models.schedule import *
+from .models.timeline import CourseSchedule, Lecture, LectureLecturer
 
 def get_active_courses(db, isOdd):
     courses = db.query(Course).join(
@@ -129,6 +130,30 @@ def get_all_rooms(db):
     ).all()
     
     return rooms
+
+def get_lecturer_course_history(db, exclude_timeline_generation_id=None):
+    """
+    Riwayat mengajar: dict {lecturer_id: set(course_id)} dari hasil generate
+    sebelumnya (lecture_lecturers -> lectures -> course_schedules), dosen
+    utama maupun pendamping, semester ganjil/genap mana pun.
+
+    Baris milik `exclude_timeline_generation_id` (generation yang sedang
+    di-generate) TIDAK dihitung, supaya generate ulang tidak menganggap
+    hasilnya sendiri sebagai riwayat sebelum sempat dihapus persistence.
+    """
+    query = (
+        db.query(LectureLecturer.lecturerId, CourseSchedule.courseId)
+        .join(Lecture, Lecture.id == LectureLecturer.lectureId)
+        .join(CourseSchedule, CourseSchedule.id == Lecture.courseScheduleId)
+        .filter(LectureLecturer.lecturerId.is_not(None))
+    )
+    if exclude_timeline_generation_id is not None:
+        query = query.filter(Lecture.timelineGenerationId != exclude_timeline_generation_id)
+
+    history = {}
+    for lecturer_id, course_id in query.distinct().all():
+        history.setdefault(lecturer_id, set()).add(course_id)
+    return history
 
 def filter_data(db, isOdd):
     courses = get_active_courses(db, isOdd)

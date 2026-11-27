@@ -8,6 +8,7 @@ from .models.room import *
 from .models.lecturer import *
 from .models.schedule import *
 from .lecturer_scheduler import schedule_priority_courses
+from .room_fallback import schedule_room_overlap_fallbacks
 from .room_scheduler import schedule_non_priority_courses
 from .scheduling_common import SchedulingState
 
@@ -196,17 +197,33 @@ def plan_schedules(
         non_priority_entries, schedules, state=state
     )
 
-    course_schedules = assigned_priority + assigned_non_priority
-    unscheduled = unscheduled_priority + unscheduled_non_priority
+    # Entry pasangan yang gagal bisa tercatat dua kali (sekali saat dicoba
+    # lewat pairing, sekali lagi saat gilirannya sendiri) -- dedupe, dan
+    # buang yang ternyata sudah ke-assign di percobaan berikutnya.
+    pending = []
+    seen = set()
+    for entry in unscheduled_priority + unscheduled_non_priority:
+        if id(entry) in seen or entry.get("assignment") is not None:
+            continue
+        seen.add(id(entry))
+        pending.append(entry)
 
-    # TODO(module berikutnya): tangani `unscheduled` di sini lewat re-split
-    # ruangan/lab (module 3/splitter.py) atau re-grouping dosen (module
-    # 2/grouping.py) untuk course yang masih gagal dijadwalkan, lalu ulangi
-    # module 3 & 4 untuk sisa course tsb selama `state` yang sama.
+    # 5) Fallback terakhir (module 7): sisa entry tetap dijadwalkan dengan
+    #    ruangan yang bentrok seminimal mungkin, dosen utama tetap bebas
+    #    bentrok, ditandai lewat fallback_reason. Sesi yang sudah terjadwal
+    #    di langkah 3 & 4 tidak disentuh.
+    assigned_fallback, unscheduled, state = schedule_room_overlap_fallbacks(pending, schedules, state)
+
+    course_schedules = assigned_priority + assigned_non_priority + assigned_fallback
+
+    # TODO(module berikutnya): tangani `unscheduled` (yang bahkan tidak
+    # punya dosen utama yang bisa) lewat re-split ruangan/lab
+    # (splitter.py) atau re-grouping dosen (grouping.py).
     logger.info(
-        "Module 5 selesai: %d unit penjadwalan berhasil (%d dari priority, %d dari non-priority), "
-        "%d gagal dijadwalkan.",
-        len(course_schedules), len(assigned_priority), len(assigned_non_priority), len(unscheduled),
+        "Module 5 selesai: %d unit penjadwalan berhasil (%d dari priority, %d dari non-priority, "
+        "%d lewat fallback bentrok ruangan), %d gagal dijadwalkan.",
+        len(course_schedules), len(assigned_priority), len(assigned_non_priority),
+        len(assigned_fallback), len(unscheduled),
     )
 
     return {
