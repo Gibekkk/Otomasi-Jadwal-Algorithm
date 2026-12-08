@@ -25,7 +25,7 @@ Dua perubahan penting dibanding versi sebelumnya:
 import logging
 
 from .database import SessionLocal
-from .filter import filter_data
+from .filter import filter_data, get_blocked_slots
 from .grouping import group_scheduling_data
 from .persistence import save_generated_schedules
 from .schedule_controller import plan_schedules
@@ -89,7 +89,10 @@ def generate_timeline(timeline_generation_id, isOdd):
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("\n%s", format_grouped_courses(grouped_courses))
 
-        plan_result = plan_schedules(grouped_courses, schedules)
+        blocked_slots = get_blocked_slots(db, schedules)
+        logger.info("Jam blokir: %d slot (hari x periode) tidak dipakai.", len(blocked_slots))
+
+        plan_result = plan_schedules(grouped_courses, schedules, blocked_slots=blocked_slots)
 
         summary = save_generated_schedules(db, timeline_generation_id, plan_result)
         db.commit()

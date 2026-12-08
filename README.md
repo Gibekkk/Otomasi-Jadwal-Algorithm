@@ -84,7 +84,10 @@ Proses generate jadwal (`algorithm.main.generate_timeline`) berjalan dalam beber
 4. **Module 3 — Lecturer Scheduler (`lecturer_scheduler.py`)**: menghabiskan course prioritas dengan strategi *dosen dulu, baru cari slot & ruangan*.
 5. **Module 4 — Room Scheduler (`room_scheduler.py`)**: memproses course non-prioritas dengan strategi *ruangan/lab dulu, baru cari dosen yang kosong di slot tersebut*.
 6. Module 3 & 4 berbagi objek `SchedulingState` (`scheduling_common.py`) yang sama, sehingga dosen atau ruangan yang sama tidak pernah dibooking dobel pada slot (hari + jam) yang sama, apa pun jalur pemrosesannya. Satu sesi menempati **blok periode berurutan** sepanjang `sksCount` — seluruh periode dalam blok itu yang dibooking, bukan hanya periode pertamanya.
-7. **Module 6 — Persistence (`persistence.py`)**: menyimpan hasil penjadwalan ke `course_schedules`, `lectures`, dan `lecture_lecturers`. Hasil generate sebelumnya untuk `timeline_generation_id` yang sama dihapus lebih dulu (urut FK: `lecture_lecturers` → `lectures` → `course_schedules`), supaya generate ulang tidak menumpuk jadwal ganda.
+7. **Aturan hari (`scheduling_common.py`)**, dicek di module 3 & 4 sebelum sebuah blok dipakai:
+   - **Hari Rabu khusus mata kuliah kategori Umum & Entrepreneurship** (hardcode `WEDNESDAY_CATEGORIES`). `allowed_days(course)` mengembalikan hari yang boleh dicoba: course Umum / Entrepreneurship mencoba Rabu lebih dulu lalu hari lain, course kategori lain tidak pernah mendapat Rabu (lebih baik tidak terjadwal daripada masuk Rabu). Nama kategori dicocokkan tanpa peduli huruf besar / spasi (`is_wednesday_course`).
+   - **Jam blokir** dari tab Blocked Time di backend (tabel `blocked_times` + `blocked_time_days`, dibaca `filter.get_blocked_slots`): slot yang diblokir tidak dipakai sesi apa pun (`SchedulingState.is_blocked`). Untuk lab, 2 periode tambahan yang ditampilkan backend ikut dicek. Kalau tabelnya belum ada (backend lama), dianggap tidak ada jam blokir.
+8. **Module 6 — Persistence (`persistence.py`)**: menyimpan hasil penjadwalan ke `course_schedules`, `lectures`, dan `lecture_lecturers`. Hasil generate sebelumnya untuk `timeline_generation_id` yang sama dihapus lebih dulu (urut FK: `lecture_lecturers` → `lectures` → `course_schedules`), supaya generate ulang tidak menumpuk jadwal ganda.
 
 ---
 

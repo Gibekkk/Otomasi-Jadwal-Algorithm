@@ -136,15 +136,20 @@ def _attach_pairs(grouped_courses, entries, lab_pairs):
 
 def plan_schedules(
     grouped_courses,
-    schedules: list["Schedule"]
+    schedules: list["Schedule"],
+    blocked_slots=None,
 ):
+    """
+    `blocked_slots`: set of (day, schedule_id) jam blokir admin
+    (filter.get_blocked_slots) -- tidak ada sesi yang dijadwalkan di sana.
+    """
     # group_scheduling_data() bisa mengembalikan list kosong (mis. tidak ada
     # course/dosen/ruangan aktif sama sekali). Ditangani di sini supaya
     # pemanggil tetap menerima struktur return yang sama dan tidak perlu
     # mengecek None.
     if not grouped_courses:
         logger.warning("Tidak ada grouped course untuk dijadwalkan.")
-        return {"course_schedules": [], "unscheduled": [], "state": SchedulingState()}
+        return {"course_schedules": [], "unscheduled": [], "state": SchedulingState(blocked_slots, schedules)}
 
     removal_indexes, priority_courses, non_priority_courses = _split_priority(grouped_courses)
 
@@ -182,7 +187,7 @@ def plan_schedules(
     # 3) Habiskan priority_courses dulu (module 3: cari dosen -> slot ->
     #    ruangan).
     assigned_priority, unscheduled_priority, state = schedule_priority_courses(
-        priority_entries, schedules
+        priority_entries, schedules, state=SchedulingState(blocked_slots, schedules)
     )
 
     # 4) Baru proses non_priority_courses (module 4: cari ruangan -> slot

@@ -23,6 +23,7 @@ loop terdalam, dan blok jadwal dibangun sekali lewat build_day_blocks().
 import logging
 
 from .scheduling_common import (
+    allowed_days,
     WEEKDAYS,
     SchedulingState,
     build_assignment,
@@ -40,7 +41,8 @@ from .scheduling_pairing import schedule_entries
 logger = logging.getLogger("room_scheduler")
 
 
-def _find_room_and_lecturer(sorted_rooms_or_labs, candidate_lecturers, blocks, state: "SchedulingState"):
+def _find_room_and_lecturer(sorted_rooms_or_labs, candidate_lecturers, blocks, state: "SchedulingState",
+                            isLab: bool = False, days=None):
     """
     Cari kombinasi (room, lecturer, day, block) pertama yang valid:
     ruangan/lab dicoba dari yang paling cocok dulu, tiap ruangan dicoba di
@@ -53,8 +55,10 @@ def _find_room_and_lecturer(sorted_rooms_or_labs, candidate_lecturers, blocks, s
     """
     for room_entry in sorted_rooms_or_labs:
         room = room_entry[0]
-        for day in WEEKDAYS:
+        for day in (WEEKDAYS if days is None else days):
             for block in blocks:
+                if state.is_blocked(day, block, isLab):
+                    continue
                 if not state.is_room_free_block(room.id, day, block):
                     continue
                 for lecturer, availability in candidate_lecturers:
@@ -112,7 +116,7 @@ def assign_room_first(course_schedule_entry, schedules, state: "SchedulingState"
         return None
 
     room, lecturer, day, block = _find_room_and_lecturer(
-        sorted_rooms, candidate_lecturers, blocks, state
+        sorted_rooms, candidate_lecturers, blocks, state, isLab, allowed_days(course)
     )
     if room is None:
         return None

@@ -24,6 +24,7 @@ scheduling_common.session_duration), bukan satu periode saja.
 import logging
 
 from .scheduling_common import (
+    allowed_days,
     WEEKDAYS,
     SchedulingState,
     build_assignment,
@@ -108,8 +109,10 @@ def assign_lecturer_first(course_schedule_entry, schedules, state: "SchedulingSt
 
     for lecturer, _priority in candidate_lecturers:
         availability = lecturer_availability(lecturer)
-        for day in _candidate_days(lecturer):
+        for day in allowed_days(course, _candidate_days(lecturer)):
             for block in blocks:
+                if state.is_blocked(day, block, isLab):
+                    continue
                 if not lecturer_allows_block(availability, day, block):
                     continue
                 if not state.is_lecturer_free_block(lecturer.id, day, block):

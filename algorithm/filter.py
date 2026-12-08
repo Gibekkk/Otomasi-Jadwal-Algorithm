@@ -1,4 +1,4 @@
-from sqlalchemy import or_
+from sqlalchemy import inspect, or_
 from sqlalchemy.orm import joinedload, selectinload
 
 # Wajib import semua model yang ada agar SQLAlchemy bisa membaca relasinya
@@ -8,6 +8,7 @@ from .models.course import *
 from .models.room import *
 from .models.lecturer import *
 from .models.schedule import *
+from .models.blocked_time import BlockedTime
 
 def get_active_courses(db, isOdd):
     courses = db.query(Course).join(
@@ -129,6 +130,35 @@ def get_all_rooms(db):
     ).all()
     
     return rooms
+
+def get_blocked_slots(db, schedules):
+    """
+    Jam blokir aktif sebagai set of (day, schedule_id), mis. ("FRIDAY", "p6").
+    Rentang start..end dibuka menjadi semua slot di antaranya menurut urutan
+    timeStart (sama seperti backend).
+
+    Kalau tabelnya belum ada (generator ter-deploy lebih dulu dari backend
+    yang membuat tabel blocked_times), dianggap tidak ada jam blokir.
+    """
+    inspector = inspect(db.get_bind())
+    if not (inspector.has_table("blocked_times") and inspector.has_table("blocked_time_days")):
+        return set()
+
+    ordered = sorted(schedules, key=lambda s: s.timeStart)
+    position = {schedule.id: i for i, schedule in enumerate(ordered)}
+
+    blocked = set()
+    for blocked_time in db.query(BlockedTime).filter(BlockedTime.deletedAt.is_(None)).all():
+        start = position.get(blocked_time.startScheduleId)
+        end = position.get(blocked_time.endScheduleId)
+        if start is None or end is None:
+            continue
+        start, end = min(start, end), max(start, end)
+        for blocked_day in blocked_time.days:
+            for schedule in ordered[start:end + 1]:
+                blocked.add((blocked_day.day, schedule.id))
+    return blocked
+
 
 def filter_data(db, isOdd):
     courses = get_active_courses(db, isOdd)

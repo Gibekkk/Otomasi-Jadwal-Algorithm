@@ -30,6 +30,40 @@ logger = logging.getLogger("scheduling_common")
 # Sesuai enum day_enum pada model LecturerSchedule (algorithm/models/lecturer.py)
 WEEKDAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"]
 
+# Backend menampilkan sesi lab selama sks_count + 2 periode
+# (ScheduleService.LAB_EXTRA_SLOTS), walau generator hanya membooking 1
+# periode. Untuk jam blokir, rentang yang TERLIHAT itulah yang dicek, supaya
+# lab tidak tampil menabrak jam blokir di timeline.
+LAB_EXTRA_PERIODS = 2
+
+# --- Aturan hari Rabu (hardcode) --------------------------------------------
+# Rabu khusus untuk mata kuliah kategori Umum & Entrepreneurship (MKU, diikuti
+# mahasiswa lintas prodi). Course kategori lain TIDAK boleh dijadwalkan Rabu.
+# Course Umum / Entrepreneurship mencoba Rabu lebih dulu, lalu hari lain kalau
+# Rabu sudah penuh. Nama kategori dicocokkan tanpa peduli huruf besar/spasi.
+WEDNESDAY = "WEDNESDAY"
+WEDNESDAY_CATEGORIES = frozenset({"umum", "entrepreneurship"})
+
+
+def is_wednesday_course(course) -> bool:
+    """True kalau course berkategori Umum / Entrepreneurship (boleh di hari Rabu)."""
+    category = getattr(course, "category", None)
+    name = getattr(category, "name", None) or ""
+    return " ".join(name.split()).lower() in WEDNESDAY_CATEGORIES
+
+
+def allowed_days(course, days=None) -> list:
+    """
+    Hari yang boleh dicoba untuk course ini, mengikuti urutan `days`
+    (default WEEKDAYS):
+      - Umum / Entrepreneurship: Rabu dulu, lalu hari lainnya.
+      - kategori lain: semua hari KECUALI Rabu.
+    """
+    days = list(WEEKDAYS if days is None else days)
+    if is_wednesday_course(course):
+        return [d for d in days if d == WEDNESDAY] + [d for d in days if d != WEDNESDAY]
+    return [d for d in days if d != WEDNESDAY]
+
 
 def sort_schedules(schedules):
     """Urutkan periode dari yang paling pagi -- dipakai supaya 'blok
@@ -68,9 +102,28 @@ class SchedulingState:
     sehingga pengecekan bentrok O(1) per periode.
     """
 
-    def __init__(self):
+    def __init__(self, blocked_slots=None, schedules=None):
         self.lecturer_bookings = defaultdict(set)  # lecturer_id -> {(day, schedule_id)}
         self.room_bookings = defaultdict(set)      # room_id -> {(day, schedule_id)}
+        # Jam blokir dari admin: {(day, schedule_id)}, berlaku untuk SEMUA
+        # ruangan & dosen (lihat filter.get_blocked_slots).
+        self.blocked_slots = set(blocked_slots or ())
+        ordered = sort_schedules(schedules or [])
+        self._ordered_ids = [schedule.id for schedule in ordered]
+        self._position = {schedule_id: i for i, schedule_id in enumerate(self._ordered_ids)}
+
+    def is_blocked(self, day, block, isLab: bool = False) -> bool:
+        """
+        Blok ini (di hari `day`) menyentuh jam blokir? Untuk lab, ikut dicek
+        LAB_EXTRA_PERIODS periode sesudahnya (rentang yang tampil di backend).
+        """
+        if not self.blocked_slots:
+            return False
+        slot_ids = [schedule.id for schedule in block]
+        if isLab and block and block[-1].id in self._position:
+            last = self._position[block[-1].id]
+            slot_ids += self._ordered_ids[last + 1:last + 1 + LAB_EXTRA_PERIODS]
+        return any((day, schedule_id) in self.blocked_slots for schedule_id in slot_ids)
 
     def is_lecturer_free(self, lecturer_id, day, schedule_id) -> bool:
         return (day, schedule_id) not in self.lecturer_bookings[lecturer_id]
